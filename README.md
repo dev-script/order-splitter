@@ -1,11 +1,11 @@
 # Order Splitter
 
-A REST API for a robo-advisor partner. The partner sends a model portfolio (stocks and percentage weights), a total
-dollar amount and an order type (`BUY` or `SELL`). The API splits the amount across the portfolio and returns, per
-stock, the dollar amount and the number of shares, plus the date the orders execute (the market is open Monday to
-Friday). Every split is kept in an order history that can be listed and looked up.
+A REST API for a robo-advisor partner. The partner sends a model portfolio (stocks with percentage weights), a total
+dollar amount and an order type (`BUY` or `SELL`). The API splits the amount across the stocks and returns, for each
+stock, the dollar amount and the number of shares. It also returns the day the order will run (the market is open
+Monday to Friday). Every order is saved in a history that you can list or look up by id.
 
-Data is held in memory only, so it is lost when the server stops.
+Data is kept in memory only, so it is lost when the server stops.
 
 ## Requirements
 
@@ -35,7 +35,7 @@ GET /api/v1/orders?page=1&limit=2 200 0.64ms
 GET /api/v1/orders/does-not-exist 404 1.32ms
 ```
 
-Press `Ctrl+C` to stop: the server finishes requests already in progress before exiting.
+Press `Ctrl+C` to stop. The server finishes any requests that are still running, then exits.
 
 ## Scripts
 
@@ -52,10 +52,12 @@ Press `Ctrl+C` to stop: the server finishes requests already in progress before 
 
 ## Configuration
 
-All settings are optional. Set them as environment variables, or copy `.env.example` to `.env` (it is loaded
-automatically by `npm run dev` and `npm start`; without one, `npm run dev` prints `.env not found. Continuing without
-it.`, which is harmless). An empty value (`PORT=`) counts as not set. Invalid values stop the server at startup with a
-message saying what is wrong.
+All settings are optional. You can set them as environment variables, or copy `.env.example` to `.env`.
+`npm run dev` and `npm start` load the `.env` file by themselves. If there is no `.env` file, `npm run dev` prints
+`.env not found. Continuing without it.` This is fine.
+
+An empty value (like `PORT=`) means "use the default". A wrong value stops the server at startup with a message
+that says what is wrong.
 
 | Variable | Default | Allowed | Meaning |
 |---|---|---|---|
@@ -69,18 +71,18 @@ Example: `QUANTITY_DECIMAL_PLACES=7 npm start` (PowerShell: `$env:QUANTITY_DECIM
 
 Base path: `/api/v1`. All request and response bodies are JSON.
 
-Money and share quantities in responses are **strings** (`"60.00"`, `"0.323"`), so no precision is lost in JSON
-number parsing. Request numbers are sent as normal JSON numbers.
+In responses, money and share quantities are **text** (`"60.00"`, `"0.323"`), so no digits are lost when the
+client reads the JSON. In requests, send numbers as normal JSON numbers.
 
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/api/v1/orders/split` | Split an order across a portfolio and save it |
-| `GET` | `/api/v1/orders` | Order history, newest first, paginated |
+| `GET` | `/api/v1/orders` | Order history, newest first, in pages |
 | `GET` | `/api/v1/orders/{id}` | One order |
-| `GET` | `/health` | Liveness check |
+| `GET` | `/health` | Check that the server is running |
 
-> The examples use bash quoting. In Windows PowerShell call `curl.exe` (not the `curl` alias) and put the JSON in a
-> file: `curl.exe -X POST http://localhost:3000/api/v1/orders/split -H "Content-Type: application/json" -d "@order.json"`.
+> The examples below are for bash. In Windows PowerShell, use `curl.exe` (not `curl`) and put the JSON in a file:
+> `curl.exe -X POST http://localhost:3000/api/v1/orders/split -H "Content-Type: application/json" -d "@order.json"`.
 
 ### POST /api/v1/orders/split
 
@@ -95,7 +97,7 @@ Request fields:
 | `portfolio[].weight` | number | Percentage, greater than 0 and at most 100. All weights must add up to 100 (within 0.001) |
 | `portfolio[].price` | number | Optional. Greater than 0, at most 10,000,000, at most 6 decimal places. Overrides the default price for this stock |
 
-Unknown fields are rejected, so a typo cannot be silently ignored. The body must be sent as
+Unknown fields are rejected, so a typo is not quietly ignored. The body must be sent with
 `Content-Type: application/json`.
 
 ```bash
@@ -124,21 +126,21 @@ curl -X POST http://localhost:3000/api/v1/orders/split \
 
 How to read it:
 
-- `amount` per line is the total split by weight, in whole cents. The lines always add up exactly to `totalAmount`
-  (e.g. $100 at 33.33 / 33.33 / 33.34 gives `33.33`, `33.33`, `33.34`).
-- `quantity` is `amount / priceUsed`, rounded **down** to the configured decimals, so an order never spends or sells
-  more than its amount. AAPL: 60 / 185.5 = 0.32345... becomes `0.323`.
-- `unallocatedAmount` is the cash left over because quantities are rounded down: 60 - 0.323 x 185.5 = 0.0835, shown
-  as `0.08`. A line too small to buy any shares is still returned, with quantity `"0"`.
-- `priceSource` says whether the partner's price (`PARTNER`) or the default price (`DEFAULT`) was used.
-- `executionDate` is the trading day the order executes on: the same day Monday to Friday; an order received on
-  Saturday or Sunday executes the following Monday (the example was sent on a Saturday). Days are in UTC.
-- A `SELL` order is split the same way: "sell this many dollars' worth, split by weight".
+- `amount` on each line is the total split by weight, in whole cents. The lines always add up to exactly
+  `totalAmount` (for example $100 at 33.33 / 33.33 / 33.34 gives `33.33`, `33.33`, `33.34`).
+- `quantity` is `amount / priceUsed`, rounded **down** to the configured number of decimals, so an order never spends
+  or sells more than its amount. AAPL: 60 / 185.5 = 0.32345... becomes `0.323`.
+- `unallocatedAmount` is the cash left over because of that rounding down: 60 - 0.323 x 185.5 = 0.0835, shown as
+  `0.08`. A line that is too small to buy any shares is still returned, with quantity `"0"`.
+- `priceSource` says if the partner's price (`PARTNER`) or the default price (`DEFAULT`) was used.
+- `executionDate` is the day the order runs: the same day from Monday to Friday, and the next Monday for an order
+  received on Saturday or Sunday (this example was sent on a Saturday). Days are in UTC.
+- A `SELL` order is split the same way. It means "sell this many dollars' worth, split by weight".
 
 ### GET /api/v1/orders
 
-Query parameters, all optional: `page` (default 1), `limit` (default 20, max 100), `orderType` (`BUY` or `SELL`).
-`page` and `limit` must be plain whole numbers (`2`, not `2.0` or `0x2`).
+Query parameters (all optional): `page` (default 1), `limit` (default 20, max 100) and `orderType` (`BUY` or
+`SELL`). `page` and `limit` must be plain whole numbers (`2`, not `2.0` or `0x2`).
 
 ```bash
 curl "http://localhost:3000/api/v1/orders?page=1&limit=2&orderType=BUY"
@@ -166,7 +168,7 @@ curl "http://localhost:3000/api/v1/orders?page=1&limit=2&orderType=BUY"
 }
 ```
 
-`total` is the number of matching orders across all pages.
+`total` is the number of matching orders on all pages together.
 
 ### GET /api/v1/orders/{id}
 
@@ -174,7 +176,7 @@ curl "http://localhost:3000/api/v1/orders?page=1&limit=2&orderType=BUY"
 curl http://localhost:3000/api/v1/orders/1dcd1294-7274-490f-8960-0cf1b201a2bb
 ```
 
-`200 OK` with the order, exactly as the split returned it.
+`200 OK` with the order, exactly as it was returned when it was created.
 
 ### GET /health
 
@@ -200,9 +202,9 @@ Every error has the same shape:
 | 404 | `NOT_FOUND` | Unknown order id or unknown route |
 | 413 | `PAYLOAD_TOO_LARGE` | Body over 16 KB |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | `Content-Type` is not `application/json`, the charset is not UTF, or the body uses an unsupported compression |
-| 500 | `INTERNAL_ERROR` | Anything unexpected. No internal details are returned; the error is logged on the server |
+| 500 | `INTERNAL_ERROR` | Anything unexpected. The client gets a general message; the details only go to the server log |
 
-All validation problems are reported at once. Example:
+All problems in a request are reported together. Example:
 
 ```bash
 curl -X POST http://localhost:3000/api/v1/orders/split \
@@ -246,22 +248,24 @@ Route -> validate (Zod) -> Controller -> OrderSplitterService -> OrderRepository
                                                   MarketCalendar, Clock, OrderFactory
 ```
 
-- Each class has one job, and every collaborator that could change is an interface passed in through the
-  constructor. `src/app.ts` is the only place concrete classes are created (`createApp()`), so tests can swap in a
-  fixed clock, a fresh repository or a test logger.
-- Pricing is a Strategy (`FixedPriceProvider`) wrapped by a Decorator (`PartnerOverridePriceProvider`), so a real
-  market-data provider can be added without changing the service.
-- All money and quantity maths uses `decimal.js`, never JavaScript floating-point numbers.
-- Request data is validated once, at the edge, by Zod schemas; everything after that trusts its input.
+- Each class does one job. Anything that might change later (prices, calendar, storage, time) is an interface that
+  the service gets through its constructor.
+- `createApp()` in `src/app.ts` is the only place where the real classes are created and connected. Tests use the same
+  function with a fixed clock, an empty repository and a silent logger.
+- `PartnerOverridePriceProvider` uses the partner's price when there is one, and otherwise asks
+  `FixedPriceProvider` for the default. A real market price feed could be added the same way without changing the
+  service.
+- All money and share maths uses `decimal.js`, never JavaScript floating-point numbers.
+- Requests are checked once, when they come in, by Zod schemas. The code after that can trust the data.
 
 ## Project structure
 
 ```
 src/
-  app.ts                      composition root: createApp() wires everything together
-  server.ts                   starts the HTTP server, graceful shutdown
-  config/                     reads and validates environment variables (the only place that reads process.env)
-  controllers/                thin HTTP handlers
+  app.ts                      createApp(): creates all the classes and connects them
+  server.ts                   starts the server and stops it cleanly
+  config/                     reads and checks environment variables (the only place that reads process.env)
+  controllers/                HTTP handlers (no business logic)
   routes/                     URL -> validation -> controller
   middleware/                 validation, response-time logging, error handling
   schemas/                    Zod request schemas
@@ -271,7 +275,7 @@ src/
   repositories/               OrderRepository interface and in-memory implementation
   types/                      domain types
   utils/                      errors, logger, decimal settings
-tests/                        mirrors src/; tests/api/ holds end-to-end HTTP tests
+tests/                        same folders as src/; tests/api/ has the full HTTP tests
 ```
 
 ## Testing
@@ -281,10 +285,10 @@ npm test
 npm run test:coverage
 ```
 
-- Unit tests cover each class on its own, with fakes for its collaborators.
-- API tests (`tests/api/`) send real HTTP requests through the fully wired app with supertest, with a fresh
-  in-memory repository and a controllable clock per test.
-- Coverage of `src/` is 100% (`server.ts`, which only starts the process, is excluded).
+- Unit tests check each class on its own, using fakes for the classes it works with.
+- API tests (`tests/api/`) send real HTTP requests to the whole app with supertest. Each test gets an empty repository
+  and a clock it controls.
+- Test coverage of `src/` is 100% (`server.ts` is left out, because it only starts the server).
 
 ## Dependencies
 
@@ -292,18 +296,18 @@ Runtime:
 
 | Package | Why |
 |---|---|
-| `express` | HTTP server and routing; v5 forwards errors from async handlers to the error middleware |
-| `zod` | Validates requests and config, and infers TypeScript types from the same schemas |
-| `decimal.js` | Exact decimal arithmetic for money and share quantities (avoids `0.1 + 0.2 = 0.30000000000000004`) |
+| `express` | HTTP server and routing. Version 5 also passes errors from async handlers to the error handler |
+| `zod` | Checks requests and settings, and gives TypeScript types from the same rules |
+| `decimal.js` | Exact decimal maths for money and share quantities (avoids `0.1 + 0.2 = 0.30000000000000004`) |
 
 Development:
 
 | Package | Why |
 |---|---|
-| `typescript` | Static typing, compiled with `strict` on |
-| `tsx` | Runs TypeScript directly with auto-reload for `npm run dev` |
-| `jest`, `ts-jest`, `@types/jest` | Test runner, running TypeScript tests without a separate build |
-| `supertest`, `@types/supertest` | Sends HTTP requests to the Express app in tests without opening a port |
-| `eslint`, `@eslint/js`, `typescript-eslint` | Linting, including type-aware checks such as promises that are never awaited |
+| `typescript` | Types, with `strict` mode on |
+| `tsx` | Runs TypeScript directly and restarts on changes, for `npm run dev` |
+| `jest`, `ts-jest`, `@types/jest` | Runs the tests, written in TypeScript |
+| `supertest`, `@types/supertest` | Sends HTTP requests to the app in tests, without opening a port |
+| `eslint`, `@eslint/js`, `typescript-eslint` | Finds code problems, for example a promise that is never awaited |
 | `@types/express`, `@types/node` | Type definitions |
-| `prettier` | Consistent code formatting (`npm run format`) |
+| `prettier` | Keeps the code formatting the same everywhere (`npm run format`) |

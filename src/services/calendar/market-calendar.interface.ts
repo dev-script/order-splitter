@@ -1,8 +1,8 @@
-/** Decides which days the market is open. */
+/** Decides when the market is open. */
 export interface MarketCalendar {
   /**
-   * The trading day on which an order received at `date` executes:
-   * the same day if the market is open, otherwise the next open day. Returned at 00:00 UTC.
+   * The moment (in UTC) an order received at `receivedAt` executes: `receivedAt` itself if the market is open,
+   * otherwise the next time the market opens.
    */
-  tradingDayOnOrAfter(date: Date): Date;
+  executionTimeFor(receivedAt: Date): Date;
 }

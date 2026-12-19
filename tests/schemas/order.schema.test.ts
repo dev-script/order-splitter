@@ -128,6 +128,24 @@ describe('splitOrderBodySchema', () => {
     });
   });
 
+  describe('timeZone', () => {
+    it('is optional', () => {
+      expect(splitOrderBodySchema.parse(validBody())).not.toHaveProperty('timeZone');
+    });
+
+    it.each([
+      ['Asia/Kolkata', 'Asia/Kolkata'],
+      [' Asia/Kolkata ', 'Asia/Kolkata'],
+      ['UTC', 'UTC'],
+    ])('accepts %p and keeps it as %p', (input, stored) => {
+      expect(splitOrderBodySchema.parse({ ...validBody(), timeZone: input }).timeZone).toBe(stored);
+    });
+
+    it.each(['', 'India', 'Mars/Olympus', 530])('rejects %p', (timeZone) => {
+      expect(problemPaths({ ...validBody(), timeZone })).toEqual(['timeZone']);
+    });
+  });
+
   it('rejects unknown fields, so a typo like "prise" is not silently ignored', () => {
     expect(problemPaths(withItems({ symbol: 'AAPL', weight: 100, prise: 185.5 }))).toEqual(['portfolio.0']);
     expect(problemPaths({ ...validBody(), currency: 'EUR' })).toEqual(['']);

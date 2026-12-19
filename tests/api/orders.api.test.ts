@@ -32,7 +32,13 @@ function setup({ now = MONDAY_MORNING, config = {}, repository = new InMemoryOrd
     },
   };
   const app = createApp({
-    config: { port: 0, quantityDecimalPlaces: 3, defaultStockPrice: new Decimal(100), ...config },
+    config: {
+      port: 0,
+      quantityDecimalPlaces: 3,
+      defaultStockPrice: new Decimal(100),
+      market: { timeZone: 'America/New_York', opensAt: { hour: 9, minute: 30 }, closesAt: { hour: 16, minute: 0 } },
+      ...config,
+    },
     logger,
     clock,
     repository,
@@ -76,13 +82,17 @@ describe('POST /api/v1/orders/split', () => {
       orderType: 'BUY',
       totalAmount: '100.00',
       currency: 'USD',
-      executionDate: '2026-12-14T00:00:00.000Z',
+      // 09:30Z is 04:30 in New York, before the market opens at 09:30 New York time (14:30Z).
+      executesAt: '2026-12-14T14:30:00.000Z',
       createdAt: MONDAY_MORNING,
+      // No time zone sent, so the market's time zone is used to show local times.
+      timeZone: 'America/New_York',
       lines: [
         { symbol: 'AAPL', weight: '60', priceUsed: '100', priceSource: 'DEFAULT', amount: '60.00', quantity: '0.6' },
         { symbol: 'TSLA', weight: '40', priceUsed: '100', priceSource: 'DEFAULT', amount: '40.00', quantity: '0.4' },
       ],
       unallocatedAmount: '0.00',
+      local: { executesAt: '2026-12-14T09:30:00.000-05:00', createdAt: '2026-12-14T04:30:00.000-05:00' },
     });
   });
 
@@ -153,20 +163,70 @@ describe('POST /api/v1/orders/split', () => {
 
   it('keeps a line whose amount is too small to buy any shares, and counts it as unallocated', async () => {
     const body = sixtyForty({
-      amount: 0.01,
+      amount: 10,
       portfolio: [
-        { symbol: 'AAPL', weight: 50 },
-        { symbol: 'TSLA', weight: 50 },
+        { symbol: 'AAPL', weight: 99.5 },
+        { symbol: 'TSLA', weight: 0.5 },
       ],
     });
 
     const res = await splitOrder(setup().app, body);
 
     expect(res.body.lines).toEqual([
-      expect.objectContaining({ symbol: 'AAPL', amount: '0.01', quantity: '0' }),
-      expect.objectContaining({ symbol: 'TSLA', amount: '0.00', quantity: '0' }),
+      expect.objectContaining({ symbol: 'AAPL', amount: '9.95', quantity: '0.099' }),
+      expect.objectContaining({ symbol: 'TSLA', amount: '0.05', quantity: '0' }),
     ]);
-    expect(res.body.unallocatedAmount).toBe('0.01');
+    expect(res.body.unallocatedAmount).toBe('0.10');
+  });
+
+  it('refuses, with 400 and nothing saved, an amount too small to buy any shares at all', async () => {
+    const { app } = setup();
+
+    const res = await request(app)
+      .post('/api/v1/orders/split')
+      .send(sixtyForty({ amount: 0.05 }));
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toEqual({
+      code: 'VALIDATION_ERROR',
+      message: 'Amount is too small to buy any shares',
+      details: [{ path: 'amount', message: expect.any(String) }],
+    });
+    const history = await request(app).get('/api/v1/orders');
+    expect(history.body.total).toBe(0);
+  });
+
+  describe("the user's time zone", () => {
+    it('shows the times in that zone, while the stored times stay in UTC and the market decides when it runs', async () => {
+      const res = await splitOrder(setup().app, sixtyForty({ timeZone: 'Asia/Kolkata' }));
+
+      expect(res.body).toMatchObject({
+        executesAt: '2026-12-14T14:30:00.000Z',
+        createdAt: MONDAY_MORNING,
+        timeZone: 'Asia/Kolkata',
+        local: { executesAt: '2026-12-14T20:00:00.000+05:30', createdAt: '2026-12-14T15:00:00.000+05:30' },
+      });
+    });
+
+    it('keeps showing the times in that zone when the order is read back', async () => {
+      const { app } = setup();
+      const created = await splitOrder(app, sixtyForty({ timeZone: 'Europe/London' }));
+
+      const one = await request(app).get(`/api/v1/orders/${created.body.id}`);
+      const list = await request(app).get('/api/v1/orders');
+
+      expect(one.body).toMatchObject({ timeZone: 'Europe/London', local: created.body.local });
+      expect(list.body.data[0]).toEqual(one.body);
+    });
+
+    it('answers 400 for an unknown time zone', async () => {
+      const res = await request(setup().app)
+        .post('/api/v1/orders/split')
+        .send(sixtyForty({ timeZone: 'India' }));
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.details).toEqual([{ path: 'timeZone', message: expect.any(String) }]);
+    });
   });
 
   it('upper-cases and trims symbols', async () => {
@@ -175,15 +235,17 @@ describe('POST /api/v1/orders/split', () => {
     expect(res.body.lines[0].symbol).toBe('BRK.B');
   });
 
-  describe('execution date', () => {
+  describe('execution date (New York market, 09:30-16:00, 14:30Z-21:00Z in December)', () => {
     it.each([
-      ['Friday', '2026-12-11T20:00:00.000Z', '2026-12-11T00:00:00.000Z'],
-      ['Saturday', '2026-12-12T10:00:00.000Z', '2026-12-14T00:00:00.000Z'],
-      ['Sunday', '2026-12-13T23:59:59.000Z', '2026-12-14T00:00:00.000Z'],
-    ])('an order received on %s executes on %s', async (_day, now, executionDate) => {
+      ['Friday while the market is open', '2026-12-11T20:00:00.000Z', '2026-12-11T20:00:00.000Z'],
+      ['Friday after the close', '2026-12-11T21:30:00.000Z', '2026-12-14T14:30:00.000Z'],
+      ['Saturday 3pm UTC', '2026-12-12T15:00:00.000Z', '2026-12-14T14:30:00.000Z'],
+      ['Sunday', '2026-12-13T23:59:59.000Z', '2026-12-14T14:30:00.000Z'],
+      ['Monday before the open', '2026-12-14T09:30:00.000Z', '2026-12-14T14:30:00.000Z'],
+    ])('an order received on %s executes at %s', async (_day, now, executesAt) => {
       const res = await splitOrder(setup({ now }).app, sixtyForty());
 
-      expect(res.body.executionDate).toBe(executionDate);
+      expect(res.body.executesAt).toBe(executesAt);
       expect(res.body.createdAt).toBe(now);
     });
   });

@@ -7,6 +7,7 @@ import { requireJsonBody } from './middleware/require-json.middleware';
 import { timing } from './middleware/timing.middleware';
 import type { OrderRepository } from './repositories/order.repository';
 import { InMemoryOrderRepository } from './repositories/in-memory-order.repository';
+import { OrderPresenter } from './presenters/order.presenter';
 import { createOrderRouter } from './routes/order.routes';
 import { LargestRemainderAllocator } from './services/amount-allocator';
 import { WeekdayMarketCalendar } from './services/calendar/weekday-market-calendar';
@@ -17,6 +18,7 @@ import { FixedPriceProvider } from './services/pricing/fixed-price.provider';
 import { PartnerOverridePriceProvider } from './services/pricing/partner-override-price.provider';
 import { FlooringQuantityCalculator } from './services/quantity-calculator';
 import { ConsoleLogger, type Logger } from './utils/logger';
+import { TimeZone } from './utils/time-zone';
 
 /** A portfolio of 100 stocks is about 6 KB of JSON; anything far larger is not a real order. */
 const MAX_BODY_SIZE = '16kb';
@@ -40,12 +42,13 @@ export function createApp(overrides: Partial<AppDependencies> = {}): Express {
 
   const service = new OrderSplitterService({
     clock: overrides.clock ?? new SystemClock(),
-    calendar: new WeekdayMarketCalendar(),
+    calendar: new WeekdayMarketCalendar(new TimeZone(config.market.timeZone), config.market),
     priceProvider: new PartnerOverridePriceProvider(new FixedPriceProvider(config.defaultStockPrice)),
     quantityCalculator: new FlooringQuantityCalculator(config.quantityDecimalPlaces),
     allocator: new LargestRemainderAllocator(),
     orderFactory: new OrderFactory(overrides.generateId ?? randomUUID),
     repository: overrides.repository ?? new InMemoryOrderRepository(),
+    defaultTimeZone: config.market.timeZone,
   });
 
   const app = express();
@@ -59,7 +62,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}): Express {
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok' });
   });
-  app.use('/api/v1/orders', createOrderRouter(new OrderController(service)));
+  app.use('/api/v1/orders', createOrderRouter(new OrderController(service, new OrderPresenter())));
 
   app.use(routeNotFound);
   app.use(errorHandler(logger));

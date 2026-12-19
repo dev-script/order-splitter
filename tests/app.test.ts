@@ -20,7 +20,13 @@ describe('createApp wiring', () => {
 
   it('builds the real collaborators from the injected config, clock and id generator', async () => {
     const app = createApp({
-      config: { port: 0, quantityDecimalPlaces: 7, defaultStockPrice: new Decimal(30) },
+      config: {
+        port: 0,
+        quantityDecimalPlaces: 7,
+        defaultStockPrice: new Decimal(30),
+        // Mumbai: a Saturday order waits for Monday 09:15 local time, which is 03:45Z.
+        market: { timeZone: 'Asia/Kolkata', opensAt: { hour: 9, minute: 15 }, closesAt: { hour: 15, minute: 30 } },
+      },
       logger: fakeLogger(),
       clock: { now: () => new Date('2026-12-12T15:00:00Z') }, // a Saturday
       generateId: () => 'fixed-id',
@@ -34,7 +40,7 @@ describe('createApp wiring', () => {
     expect(res.headers.location).toBe('/api/v1/orders/fixed-id');
     expect(res.body).toMatchObject({
       id: 'fixed-id',
-      executionDate: '2026-12-14T00:00:00.000Z',
+      executesAt: '2026-12-14T03:45:00.000Z',
       lines: [{ symbol: 'AAPL', priceUsed: '30', priceSource: 'DEFAULT', quantity: '3.3333333' }],
     });
   });

@@ -7,8 +7,9 @@ function makeOrder(overrides: Partial<Order> = {}): Order {
     orderType: OrderType.BUY,
     totalAmount: '100.00',
     currency: CURRENCY,
-    executionDate: '2026-12-14T00:00:00.000Z',
+    executesAt: '2026-12-14T00:00:00.000Z',
     createdAt: '2026-12-11T10:00:00.000Z',
+    timeZone: 'America/New_York',
     lines: [
       {
         symbol: 'AAPL',

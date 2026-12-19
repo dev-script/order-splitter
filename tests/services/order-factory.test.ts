@@ -25,8 +25,9 @@ function createOrder(lines: OrderLineDraft[], totalAmount = '100') {
     orderType: OrderType.BUY,
     totalAmount: new Decimal(totalAmount),
     lines,
-    executionDate: new Date('2026-12-14T00:00:00.000Z'),
+    executesAt: new Date('2026-12-14T00:00:00.000Z'),
     createdAt: new Date('2026-12-12T10:00:00.000Z'),
+    timeZone: 'Asia/Kolkata',
   });
 }
 
@@ -42,8 +43,9 @@ describe('OrderFactory', () => {
       orderType: 'BUY',
       totalAmount: '100.00',
       currency: 'USD',
-      executionDate: '2026-12-14T00:00:00.000Z',
+      executesAt: '2026-12-14T00:00:00.000Z',
       createdAt: '2026-12-12T10:00:00.000Z',
+      timeZone: 'Asia/Kolkata',
       lines: [
         {
           symbol: 'AAPL',
@@ -88,8 +90,9 @@ describe('OrderFactory', () => {
       orderType: OrderType.SELL,
       totalAmount: new Decimal(10),
       lines: [line('AAPL', 100, '100', '10', '0.1')],
-      executionDate: new Date('2026-12-14T00:00:00.000Z'),
+      executesAt: new Date('2026-12-14T00:00:00.000Z'),
       createdAt: new Date('2026-12-14T10:00:00.000Z'),
+      timeZone: 'UTC',
     };
 
     expect(factory.create(draft).id).toBe('id-1');

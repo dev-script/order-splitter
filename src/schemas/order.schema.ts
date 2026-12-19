@@ -2,6 +2,7 @@ import Decimal from 'decimal.js';
 import { z } from 'zod';
 import { OrderType } from '../types/order.types';
 import { PreciseDecimal } from '../utils/precise-decimal';
+import { TimeZone } from '../utils/time-zone';
 
 const MAX_ORDER_AMOUNT = 1_000_000_000_000;
 const MAX_PRICE = 10_000_000;
@@ -70,6 +71,12 @@ export const splitOrderBodySchema = z.strictObject({
     .min(1, { error: 'Portfolio must contain at least one stock', abort: true })
     .max(MAX_PORTFOLIO_SIZE, { error: `Portfolio must contain at most ${MAX_PORTFOLIO_SIZE} stocks`, abort: true })
     .superRefine(checkPortfolio),
+  // Only checked, not renamed: Intl would turn Asia/Kolkata into the old name Asia/Calcutta.
+  timeZone: z
+    .string()
+    .trim()
+    .refine((name) => TimeZone.isValid(name), 'Time zone must be an IANA name, e.g. America/New_York or Asia/Kolkata')
+    .optional(),
 });
 
 /**

@@ -19,8 +19,9 @@ export interface OrderDraft {
   readonly orderType: OrderType;
   readonly totalAmount: Decimal;
   readonly lines: readonly OrderLineDraft[];
-  readonly executionDate: Date;
+  readonly executesAt: Date;
   readonly createdAt: Date;
+  readonly timeZone: string;
 }
 
 const MONEY_DECIMALS = 2;
@@ -35,8 +36,9 @@ export class OrderFactory {
       orderType: draft.orderType,
       totalAmount: draft.totalAmount.toFixed(MONEY_DECIMALS),
       currency: CURRENCY,
-      executionDate: draft.executionDate.toISOString(),
+      executesAt: draft.executesAt.toISOString(),
       createdAt: draft.createdAt.toISOString(),
+      timeZone: draft.timeZone,
       lines: draft.lines.map((line) => this.toOrderLine(line)),
       // Rounded down: never report more unspent cash than there really is.
       unallocatedAmount: this.unallocated(draft.lines).toFixed(MONEY_DECIMALS, Decimal.ROUND_DOWN),

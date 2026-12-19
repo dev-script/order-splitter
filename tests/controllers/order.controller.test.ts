@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
-import { OrderController, type OrderService } from '../../src/controllers/order.controller';
-import { CURRENCY, OrderType, type Order } from '../../src/types/order.types';
+import { OrderController, type OrderService, type OrderView } from '../../src/controllers/order.controller';
+import { CURRENCY, OrderType, type Order, type OrderResponse } from '../../src/types/order.types';
 import { NotFoundError } from '../../src/utils/errors';
 
 const order: Order = {
@@ -8,11 +8,22 @@ const order: Order = {
   orderType: OrderType.BUY,
   totalAmount: '100.00',
   currency: CURRENCY,
-  executionDate: '2026-12-14T00:00:00.000Z',
+  executesAt: '2026-12-14T00:00:00.000Z',
   createdAt: '2026-12-13T10:00:00.000Z',
+  timeZone: 'America/New_York',
   lines: [],
   unallocatedAmount: '0.00',
 };
+
+const shown: OrderResponse = { ...order, local: { executesAt: 'local-executes', createdAt: 'local-created' } };
+
+/** A presenter that marks what it returns, so the tests can see the controller sends the presented order. */
+function fakeView(): jest.Mocked<OrderView> {
+  return {
+    toResponse: jest.fn((_order: Order) => shown),
+    toPageResponse: jest.fn((page) => ({ ...page, data: page.data.map(() => shown) })),
+  };
+}
 
 function fakeService(): jest.Mocked<OrderService> {
   return { split: jest.fn(), getById: jest.fn(), list: jest.fn() };
@@ -36,12 +47,15 @@ describe('OrderController', () => {
     const body = { orderType: OrderType.BUY, amount: 100, portfolio: [{ symbol: 'AAPL', weight: 100 }] };
     const res = fakeResponse();
 
-    await new OrderController(service).split({ body, baseUrl: '/api/v1/orders' } as Request, asResponse(res));
+    await new OrderController(service, fakeView()).split(
+      { body, baseUrl: '/api/v1/orders' } as Request,
+      asResponse(res),
+    );
 
     expect(service.split).toHaveBeenCalledWith(body);
     expect(res.status).toHaveBeenCalledWith(201);
     expect(res.location).toHaveBeenCalledWith('/api/v1/orders/order-1');
-    expect(res.json).toHaveBeenCalledWith(order);
+    expect(res.json).toHaveBeenCalledWith(shown);
   });
 
   it('list passes the validated query to the service and returns the page', async () => {
@@ -51,10 +65,10 @@ describe('OrderController', () => {
     const query = { page: 2, limit: 10, orderType: OrderType.SELL };
     const res = fakeResponse();
 
-    await new OrderController(service).list({ query } as unknown as Request, asResponse(res));
+    await new OrderController(service, fakeView()).list({ query } as unknown as Request, asResponse(res));
 
     expect(service.list).toHaveBeenCalledWith(query);
-    expect(res.json).toHaveBeenCalledWith(page);
+    expect(res.json).toHaveBeenCalledWith({ ...page, data: [shown] });
   });
 
   it('getById returns the order for the id in the URL', async () => {
@@ -62,20 +76,20 @@ describe('OrderController', () => {
     service.getById.mockResolvedValue(order);
     const res = fakeResponse();
 
-    await new OrderController(service).getById(
+    await new OrderController(service, fakeView()).getById(
       { params: { id: 'order-1' } } as Request<{ id: string }>,
       asResponse(res),
     );
 
     expect(service.getById).toHaveBeenCalledWith('order-1');
-    expect(res.json).toHaveBeenCalledWith(order);
+    expect(res.json).toHaveBeenCalledWith(shown);
   });
 
   it('lets service errors propagate so the error middleware can answer them', async () => {
     const service = fakeService();
     service.getById.mockRejectedValue(new NotFoundError('Order', 'nope'));
 
-    const call = new OrderController(service).getById(
+    const call = new OrderController(service, fakeView()).getById(
       { params: { id: 'nope' } } as Request<{ id: string }>,
       asResponse(fakeResponse()),
     );

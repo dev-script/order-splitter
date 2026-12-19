@@ -48,10 +48,14 @@ If I started again, I would agree the meaning of SELL and the time zone for the 
 - If the partner sends a price for a stock, that price is used instead of the default $100. Each line in the response says which price was used (`priceSource`: `PARTNER` or `DEFAULT`). I only check that the partner price is a sensible positive number. I don't check it against the market.
 - Each line's dollar amount is the total split by weight, in whole cents. I use the largest-remainder method so the lines always add up to exactly the total. If two lines have an equal claim to a leftover cent, the one listed first gets it, so the same request always gives the same answer.
 - Share quantities are always rounded down to the configured number of decimals. This way an order never spends (or sells) more than its amount.
-- `unallocatedAmount` is the cash left over because of that rounding down. It is the sum over all lines of (line amount minus quantity × price), rounded down to the cent. A line that is too small to buy any shares is still returned with quantity `"0"`, and its whole amount is counted as left over.
+- `unallocatedAmount` is the cash left over because of that rounding down. It is the sum over all lines of (line amount minus quantity × price), rounded down to the cent. A line that is too small to buy any shares is still returned with quantity `"0"`, and its whole amount is counted as left over. But if every line rounds down to 0 shares (for example $0.05 at $100 a share with 3 decimals, where the smallest buy is 0.001 shares = $0.10), the order would trade nothing. I reject it with a 400 error ("Amount is too small to buy any shares") instead of returning a success that does nothing, and it is not saved. I check this in the service, not in the request schema, because it depends on the prices and the decimals setting, which the schema does not know.
 - SELL uses the same maths as BUY. I read it as "sell this many dollars' worth, split by weight". There is no check against what the user owns, because this service does not know the user's holdings.
-- Execution date: an order received Monday to Friday runs the same day. An order received on Saturday or Sunday runs on the next Monday. I work out the day in UTC and return it as that date at 00:00 UTC.
-- Stock market holidays and the market closing time (for example 4pm in New York) are not handled.
+- Execution time: the market is open Monday to Friday, 09:30 to 16:00 New York time (the NYSE hours). An order received while it is open runs at once. An order received before the open runs at today's open, and one received after the close or at the weekend runs at the next open. So an order on Saturday at 3pm runs on Monday at 09:30 New York time, not on Monday at 3pm. The time zone and hours are settings, so another market only needs different settings.
+- I use the time zone name `America/New_York` rather than "EST". "EST" is always UTC-5, but New York is UTC-4 in summer (EDT), so the open would be an hour wrong for half the year. The built-in `Intl` time zone data handles the change, so I didn't need a date library.
+- All times are stored and returned in UTC (ISO strings ending in `Z`). Only the decision "is the market open?" uses New York time.
+- The partner can send the user's time zone (`timeZone`, an IANA name such as `Asia/Kolkata`). It is saved with the order, and every response adds a `local` block with the same times on the user's clock (for example `2026-12-14T20:00:00.000+05:30`). It only changes how times are shown: the market's hours still decide when an order runs. If no time zone is sent, I use the market's time zone, New York. The time zone name is stored exactly as sent, because Node's time zone data would rename `Asia/Kolkata` to the old name `Asia/Calcutta`.
+- The response field is called `executesAt`, not `executionDate`, because it holds an exact time, not just a day.
+- Stock market holidays are not handled.
 
 ### Requests and responses
 
@@ -90,7 +94,7 @@ If I started again, I would agree the meaning of SELL and the time zone for the 
 
 **What SELL means.** The task doesn't say if SELL means "sell these shares" or "sell this many dollars' worth". The request has a dollar amount and the service doesn't know what the user owns, so I chose "sell this many dollars' worth, split by weight". I wrote this down as an assumption, because in a real system the partner would need to confirm it.
 
-**Weekends and time zones.** "Markets are open Monday to Friday" leaves open questions: which time zone, and what about an order at 11pm on a Friday? I chose UTC days and "same day on weekdays, next Monday on weekends". I listed holidays, New York time and the market closing time as work for production. Passing the clock into the service made this easy to test.
+**Weekends and time zones.** "Markets are open Monday to Friday" leaves open questions: which time zone, and what about an order at 11pm on a Friday? My first version only moved weekend orders to Monday, using UTC days. That was not enough: an order on Saturday at 3pm should run when the market opens on Monday, not at an arbitrary time. So I added trading hours in New York time. The hard part was daylight saving: 09:30 in New York is 14:30 UTC in winter and 13:30 UTC in summer, and an order on a Saturday evening in New York is already Sunday in UTC. I put all the time zone maths in one small `TimeZone` class and tested the weekends when the clocks change. Passing the clock into the service made all of this easy to test.
 
 **Smaller problems along the way.**
 
@@ -113,7 +117,7 @@ If I started again, I would agree the meaning of SELL and the time zone for the 
 
 - An `Idempotency-Key` header on `POST /orders/split`. If a partner retries after a timeout, they get the first order back instead of a second order. For money this is very important.
 - A real database: a `PostgresOrderRepository` that uses the same `OrderRepository` interface, with migrations, money stored as `NUMERIC` (never floating point), and an index on `(order_type, created_at)` for the history list.
-- A holiday calendar: a `HolidayAwareMarketCalendar` that skips exchange holidays, uses New York time, and moves orders received after the market closes to the next trading day.
+- A holiday calendar: a `HolidayAwareMarketCalendar` that skips exchange holidays and early-close days.
 - Real market prices: a new `PriceProvider` that calls a market data service, with timeouts, retries, caching, and a clear error if a price is missing (never a silent fallback to $100).
 - An audit log that records who sent each order, when, and the exact request, and can't be changed later.
 - Cursor-based paging for the history, so pages stay correct when new orders arrive.

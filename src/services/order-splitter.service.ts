@@ -1,7 +1,7 @@
 import Decimal from 'decimal.js';
 import type { OrderQuery, OrderRepository, Page } from '../repositories/order.repository';
 import type { Order, SplitOrderRequest } from '../types/order.types';
-import { NotFoundError } from '../utils/errors';
+import { NotFoundError, ValidationError } from '../utils/errors';
 import type { AmountAllocator } from './amount-allocator';
 import type { MarketCalendar } from './calendar/market-calendar.interface';
 import type { Clock } from './clock';
@@ -18,6 +18,8 @@ export interface OrderSplitterDependencies {
   /** Only `create` is needed; a narrow type also lets tests pass a plain fake instead of the class. */
   readonly orderFactory: Pick<OrderFactory, 'create'>;
   readonly repository: OrderRepository;
+  /** The user's time zone when the request does not name one. */
+  readonly defaultTimeZone: string;
 }
 
 /** Splits orders across a portfolio and gives access to order history. Coordinates only: no maths here. */
@@ -43,16 +45,30 @@ export class OrderSplitterService {
       amount: amounts[index],
       quantity: quantityCalculator.calculate(amounts[index], quotes[index].price),
     }));
+    this.ensureSomethingToTrade(lines);
 
     const order = orderFactory.create({
       orderType: request.orderType,
       totalAmount,
       lines,
-      executionDate: calendar.tradingDayOnOrAfter(now),
+      executesAt: calendar.executionTimeFor(now),
       createdAt: now,
+      timeZone: request.timeZone ?? this.deps.defaultTimeZone,
     });
     await repository.save(order);
     return order;
+  }
+
+  /** An order where every line rounds down to 0 shares would trade nothing, so it is refused instead of saved. */
+  private ensureSomethingToTrade(lines: readonly OrderLineDraft[]): void {
+    if (lines.every((line) => line.quantity.isZero())) {
+      throw new ValidationError('Amount is too small to buy any shares', [
+        {
+          path: 'amount',
+          message: 'At these prices every stock rounds down to 0 shares. Increase the amount to place this order.',
+        },
+      ]);
+    }
   }
 
   async getById(id: string): Promise<Order> {

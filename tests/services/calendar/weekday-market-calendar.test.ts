@@ -1,52 +1,92 @@
 import { WeekdayMarketCalendar } from '../../../src/services/calendar/weekday-market-calendar';
+import { TimeZone } from '../../../src/utils/time-zone';
 
-const calendar = new WeekdayMarketCalendar();
-const tradingDay = (iso: string): string => calendar.tradingDayOnOrAfter(new Date(iso)).toISOString();
+// New York Stock Exchange hours. In December New York is UTC-5, so 09:30 is 14:30Z and 16:00 is 21:00Z.
+// December 2026: Friday 11, Saturday 12, Sunday 13, Monday 14, Tuesday 15.
+const nyse = new WeekdayMarketCalendar(new TimeZone('America/New_York'), {
+  opensAt: { hour: 9, minute: 30 },
+  closesAt: { hour: 16, minute: 0 },
+});
+const executesAt = (iso: string): string => nyse.executionTimeFor(new Date(iso)).toISOString();
 
 describe('WeekdayMarketCalendar', () => {
-  it.each([
-    ['Monday', '2026-12-07T09:15:00.000Z', '2026-12-07T00:00:00.000Z'],
-    ['Tuesday', '2026-12-08T12:00:00.000Z', '2026-12-08T00:00:00.000Z'],
-    ['Wednesday', '2026-12-09T00:00:00.000Z', '2026-12-09T00:00:00.000Z'],
-    ['Thursday', '2026-12-10T18:30:00.000Z', '2026-12-10T00:00:00.000Z'],
-    ['Friday', '2026-12-11T15:30:00.000Z', '2026-12-11T00:00:00.000Z'],
-  ])('keeps a %s on the same day, at 00:00 UTC', (_day, input, expected) => {
-    expect(tradingDay(input)).toBe(expected);
+  describe('while the market is open', () => {
+    it.each([
+      ['at the opening time', '2026-12-14T14:30:00.000Z'],
+      ['mid-morning', '2026-12-14T15:00:00.000Z'],
+      ['one second before closing', '2026-12-14T20:59:59.000Z'],
+      ['on a Friday afternoon', '2026-12-11T20:00:00.000Z'],
+    ])('executes immediately (%s)', (_case, received) => {
+      expect(executesAt(received)).toBe(received);
+    });
   });
 
-  it('keeps the last millisecond of Friday on Friday', () => {
-    expect(tradingDay('2026-12-11T23:59:59.999Z')).toBe('2026-12-11T00:00:00.000Z');
+  describe('while the market is closed', () => {
+    it.each([
+      ['Monday before the open', '2026-12-14T14:29:59.000Z', '2026-12-14T14:30:00.000Z'],
+      ['Monday at the closing time', '2026-12-14T21:00:00.000Z', '2026-12-15T14:30:00.000Z'],
+      ['Monday evening in New York (already Tuesday in UTC)', '2026-12-15T01:00:00.000Z', '2026-12-15T14:30:00.000Z'],
+      ['Friday after the close', '2026-12-11T21:00:00.000Z', '2026-12-14T14:30:00.000Z'],
+      ['Friday evening in New York (already Saturday in UTC)', '2026-12-12T01:00:00.000Z', '2026-12-14T14:30:00.000Z'],
+      ['Saturday 3pm UTC', '2026-12-12T15:00:00.000Z', '2026-12-14T14:30:00.000Z'],
+      ['Sunday night in New York (already Monday in UTC)', '2026-12-14T03:00:00.000Z', '2026-12-14T14:30:00.000Z'],
+    ])('waits for the next opening time (%s)', (_case, received, expected) => {
+      expect(executesAt(received)).toBe(expected);
+    });
   });
 
-  it('rolls Saturday to Monday', () => {
-    expect(tradingDay('2026-12-12T10:00:00.000Z')).toBe('2026-12-14T00:00:00.000Z');
-  });
+  describe('daylight saving', () => {
+    it('opens at 13:30Z in summer (New York is UTC-4)', () => {
+      expect(executesAt('2026-07-13T12:00:00.000Z')).toBe('2026-07-13T13:30:00.000Z');
+    });
 
-  it('rolls Sunday to Monday', () => {
-    expect(tradingDay('2026-12-13T23:59:59.999Z')).toBe('2026-12-14T00:00:00.000Z');
+    it('uses the new offset over the weekend the clocks go forward (Sat 7 Mar -> Mon 9 Mar)', () => {
+      expect(executesAt('2026-03-07T15:00:00.000Z')).toBe('2026-03-09T13:30:00.000Z');
+    });
+
+    it('uses the new offset over the weekend the clocks go back (Fri 30 Oct -> Mon 2 Nov)', () => {
+      expect(executesAt('2026-10-30T21:00:00.000Z')).toBe('2026-11-02T14:30:00.000Z');
+    });
   });
 
   it('rolls across a month boundary (Sat 31 Oct -> Mon 2 Nov)', () => {
-    expect(tradingDay('2026-10-31T12:00:00.000Z')).toBe('2026-11-02T00:00:00.000Z');
-  });
-
-  it('rolls across a month boundary from Sunday (Sun 31 May -> Mon 1 Jun)', () => {
-    expect(tradingDay('2026-05-31T12:00:00.000Z')).toBe('2026-06-01T00:00:00.000Z');
+    expect(executesAt('2026-10-31T12:00:00.000Z')).toBe('2026-11-02T14:30:00.000Z');
   });
 
   it('rolls across a year boundary (Sat 31 Dec 2022 -> Mon 2 Jan 2023)', () => {
-    expect(tradingDay('2022-12-31T12:00:00.000Z')).toBe('2023-01-02T00:00:00.000Z');
+    expect(executesAt('2022-12-31T12:00:00.000Z')).toBe('2023-01-02T14:30:00.000Z');
   });
 
-  it('does not change the date it is given', () => {
-    const input = new Date('2026-12-12T10:00:00.000Z');
+  it('works for any market time zone and hours (Mumbai, 09:15-15:30, UTC+5:30)', () => {
+    const mumbai = new WeekdayMarketCalendar(new TimeZone('Asia/Kolkata'), {
+      opensAt: { hour: 9, minute: 15 },
+      closesAt: { hour: 15, minute: 30 },
+    });
 
-    calendar.tradingDayOnOrAfter(input);
+    expect(mumbai.executionTimeFor(new Date('2026-12-12T06:00:00.000Z')).toISOString()).toBe(
+      '2026-12-14T03:45:00.000Z',
+    );
+  });
 
-    expect(input.toISOString()).toBe('2026-12-12T10:00:00.000Z');
+  it('returns a new Date and does not change the one it is given', () => {
+    const input = new Date('2026-12-14T15:00:00.000Z');
+
+    const result = nyse.executionTimeFor(input);
+
+    expect(result).not.toBe(input);
+    expect(input.toISOString()).toBe('2026-12-14T15:00:00.000Z');
   });
 
   it('rejects an invalid date', () => {
-    expect(() => calendar.tradingDayOnOrAfter(new Date('not a date'))).toThrow('Invalid date');
+    expect(() => nyse.executionTimeFor(new Date('not a date'))).toThrow('Invalid date');
+  });
+
+  it.each([
+    ['closes before it opens', { hour: 16, minute: 0 }, { hour: 9, minute: 30 }],
+    ['opens and closes at the same time', { hour: 9, minute: 30 }, { hour: 9, minute: 30 }],
+  ])('refuses trading hours that %s', (_case, opensAt, closesAt) => {
+    expect(() => new WeekdayMarketCalendar(new TimeZone('UTC'), { opensAt, closesAt })).toThrow(
+      'The market must open before it closes',
+    );
   });
 });

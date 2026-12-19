@@ -8,13 +8,13 @@ import { OrderSplitterService } from '../../src/services/order-splitter.service'
 import type { PriceProvider, PriceQuote } from '../../src/services/pricing/price-provider.interface';
 import type { QuantityCalculator } from '../../src/services/quantity-calculator';
 import { CURRENCY, type Order, OrderType, PriceSource, type SplitOrderRequest } from '../../src/types/order.types';
-import { NotFoundError } from '../../src/utils/errors';
+import { NotFoundError, ValidationError } from '../../src/utils/errors';
 
 // Every collaborator is a fake: these tests check what the service asks each one, not the maths
 // (each collaborator has its own tests, and tests/api checks the real classes working together).
 
 const NOW = new Date('2026-12-12T10:00:00.000Z');
-const EXECUTION_DATE = new Date('2026-12-14T00:00:00.000Z');
+const EXECUTION_DATE = new Date('2026-12-14T14:30:00.000Z');
 
 const AAPL_QUOTE: PriceQuote = { price: new Decimal('185.5'), source: PriceSource.PARTNER };
 const TSLA_QUOTE: PriceQuote = { price: new Decimal(100), source: PriceSource.DEFAULT };
@@ -24,8 +24,9 @@ const BUILT_ORDER: Order = {
   orderType: OrderType.BUY,
   totalAmount: '100.00',
   currency: CURRENCY,
-  executionDate: EXECUTION_DATE.toISOString(),
+  executesAt: EXECUTION_DATE.toISOString(),
   createdAt: NOW.toISOString(),
+  timeZone: 'America/New_York',
   lines: [],
   unallocatedAmount: '0.00',
 };
@@ -42,7 +43,7 @@ const request: SplitOrderRequest = {
 function buildService() {
   const fakes = {
     clock: { now: jest.fn<Date, []>(() => NOW) } satisfies Clock,
-    calendar: { tradingDayOnOrAfter: jest.fn(() => EXECUTION_DATE) } satisfies MarketCalendar,
+    calendar: { executionTimeFor: jest.fn(() => EXECUTION_DATE) } satisfies MarketCalendar,
     priceProvider: {
       getPrice: jest.fn(async ({ symbol }) => (symbol === 'AAPL' ? AAPL_QUOTE : TSLA_QUOTE)),
     } satisfies PriceProvider,
@@ -58,6 +59,7 @@ function buildService() {
       findById: jest.fn(async (): Promise<Order | undefined> => undefined),
       findAll: jest.fn(),
     } satisfies OrderRepository,
+    defaultTimeZone: 'America/New_York',
   };
   return { service: new OrderSplitterService(fakes), ...fakes };
 }
@@ -97,9 +99,9 @@ describe('OrderSplitterService', () => {
       await service.split(request);
 
       expect(clock.now).toHaveBeenCalledTimes(1);
-      expect(calendar.tradingDayOnOrAfter).toHaveBeenCalledWith(NOW);
+      expect(calendar.executionTimeFor).toHaveBeenCalledWith(NOW);
       expect(orderFactory.create).toHaveBeenCalledWith(
-        expect.objectContaining({ createdAt: NOW, executionDate: EXECUTION_DATE }),
+        expect.objectContaining({ createdAt: NOW, executesAt: EXECUTION_DATE }),
       );
     });
 
@@ -111,8 +113,9 @@ describe('OrderSplitterService', () => {
       expect(orderFactory.create).toHaveBeenCalledWith({
         orderType: OrderType.BUY,
         totalAmount: new Decimal(100),
-        executionDate: EXECUTION_DATE,
+        executesAt: EXECUTION_DATE,
         createdAt: NOW,
+        timeZone: 'America/New_York',
         lines: [
           {
             symbol: 'AAPL',
@@ -124,6 +127,14 @@ describe('OrderSplitterService', () => {
           { symbol: 'TSLA', weight: 40, quote: TSLA_QUOTE, amount: new Decimal('40.00'), quantity: new Decimal('0.4') },
         ],
       });
+    });
+
+    it("records the user's time zone when the request names one", async () => {
+      const { service, orderFactory } = buildService();
+
+      await service.split({ ...request, timeZone: 'Asia/Kolkata' });
+
+      expect(orderFactory.create).toHaveBeenCalledWith(expect.objectContaining({ timeZone: 'Asia/Kolkata' }));
     });
 
     it('passes a SELL order type through unchanged', async () => {
@@ -151,6 +162,26 @@ describe('OrderSplitterService', () => {
       });
 
       await expect(service.split(frozen)).resolves.toBe(BUILT_ORDER);
+    });
+
+    it('refuses the order, and builds and saves nothing, when every line rounds down to 0 shares', async () => {
+      const { service, quantityCalculator, orderFactory, repository } = buildService();
+      quantityCalculator.calculate.mockReturnValue(new Decimal(0));
+
+      const result = service.split(request);
+
+      await expect(result).rejects.toBeInstanceOf(ValidationError);
+      await expect(result).rejects.toThrow('Amount is too small to buy any shares');
+      expect(orderFactory.create).not.toHaveBeenCalled();
+      expect(repository.save).not.toHaveBeenCalled();
+    });
+
+    it('still saves the order when only some lines round down to 0 shares', async () => {
+      const { service, quantityCalculator, repository } = buildService();
+      quantityCalculator.calculate.mockReturnValueOnce(new Decimal(0)).mockReturnValueOnce(new Decimal('0.4'));
+
+      await expect(service.split(request)).resolves.toBe(BUILT_ORDER);
+      expect(repository.save).toHaveBeenCalledWith(BUILT_ORDER);
     });
 
     it('builds and saves nothing when a price cannot be fetched', async () => {
